@@ -357,7 +357,7 @@
   }
 
   function computeHealthAudit(entries) {
-    const withPassword = entries.filter((e) => e.password && e.password.length > 0);
+    const withPassword = entries.filter((e) => e.category !== 'Cards' && e.password && e.password.length > 0);
     const weak = [];
     const old = [];
     const freq = new Map();

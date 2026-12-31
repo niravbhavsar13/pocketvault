@@ -35,7 +35,7 @@
   let activeCategory = 'All';
   let searchQuery = '';
   let currentDetailId = null;
-  let detailPasswordVisible = false;
+  let revealedFields = new Set();
   let genMode = 'random';
   let currentGenerated = '';
   let pendingConfirmAction = null;
@@ -189,17 +189,38 @@
     labelEl.textContent = s.label + ' · ' + s.crackTime;
   }
 
-  function showConfirm(title, desc, okLabel, onConfirm) {
+  let confirmRequiredWord = '';
+
+  function showConfirm(title, desc, okLabel, onConfirm, requiredWord) {
     $('confirmTitle').textContent = title;
     $('confirmDesc').textContent = desc;
     $('confirmOkBtn').textContent = okLabel || 'Confirm';
     pendingConfirmAction = onConfirm;
+    confirmRequiredWord = requiredWord ? String(requiredWord).toUpperCase() : '';
+
+    const wrap = $('confirmInputWrap');
+    const input = $('confirmInput');
+    if (confirmRequiredWord) {
+      wrap.classList.remove('hidden');
+      input.value = '';
+      input.placeholder = 'Type ' + confirmRequiredWord;
+      $('confirmOkBtn').disabled = true;
+    } else {
+      wrap.classList.add('hidden');
+      input.value = '';
+      $('confirmOkBtn').disabled = false;
+    }
     $('confirmModal').classList.remove('hidden');
+    if (confirmRequiredWord) setTimeout(() => input.focus(), 60);
   }
 
   function closeConfirm() {
     $('confirmModal').classList.add('hidden');
     pendingConfirmAction = null;
+    confirmRequiredWord = '';
+    $('confirmOkBtn').disabled = false;
+    $('confirmInput').value = '';
+    $('confirmInputWrap').classList.add('hidden');
   }
 
   function openSheet(id) {
@@ -209,7 +230,7 @@
   function closeSheet(id) {
     $(id).classList.add('hidden');
     if (id === 'detailModal') {
-      detailPasswordVisible = false;
+      revealedFields.clear();
       currentDetailId = null;
     }
   }
@@ -334,6 +355,9 @@
       data: null,
       updatedAt: null
     };
+    searchQuery = '';
+    if ($('searchInput')) $('searchInput').value = '';
+    if ($('clearSearchBtn')) $('clearSearchBtn').classList.add('hidden');
     clearTimeout(inactivityTimer);
     showAuthView();
     if (message) showToast(message);
@@ -501,13 +525,25 @@
       .filter((entry) => {
         if (activeCategory !== 'All' && entry.category !== activeCategory) return false;
         if (!q) return true;
-        return (
-          (entry.title || '').toLowerCase().includes(q) ||
-          (entry.username || '').toLowerCase().includes(q) ||
-          (entry.website || '').toLowerCase().includes(q) ||
-          (entry.category || '').toLowerCase().includes(q) ||
-          (entry.notes || '').toLowerCase().includes(q)
-        );
+        const hay = [
+          entry.title,
+          entry.username,
+          entry.website,
+          entry.category,
+          entry.notes,
+          entry.tags,
+          entry.recoveryContact,
+          entry.upiId,
+          entry.ifscCode,
+          entry.cardType
+        ];
+        if (Array.isArray(entry.customFields)) {
+          for (const cf of entry.customFields) {
+            if (cf && cf.label) hay.push(cf.label);
+            if (cf && !cf.secret && cf.value) hay.push(cf.value);
+          }
+        }
+        return hay.some((v) => String(v || '').toLowerCase().includes(q));
       })
       .sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' }));
   }
@@ -545,7 +581,7 @@
       titleRow.appendChild(star);
     }
 
-    if (entry.password && VaultCrypto.evaluateStrength(entry.password).score <= 2) {
+    if (entry.category !== 'Cards' && entry.password && VaultCrypto.evaluateStrength(entry.password).score <= 2) {
       const dot = document.createElement('span');
       dot.className = 'warn-dot';
       dot.title = 'Weak password';
@@ -684,12 +720,40 @@
     container.appendChild(field);
   }
 
+  function addMaskedDetailField(container, fieldKey, label, value, opts) {
+    const options = opts || {};
+    const isShown = revealedFields.has(fieldKey);
+    addDetailField(container, label, value, {
+      mono: options.mono !== false,
+      masked: !isShown,
+      strength: Boolean(options.strength),
+      actions: [
+        {
+          label: isShown ? 'Hide' : 'Show',
+          onClick: () => {
+            if (revealedFields.has(fieldKey)) revealedFields.delete(fieldKey);
+            else revealedFields.add(fieldKey);
+            renderDetail();
+          }
+        },
+        { label: 'Copy', onClick: () => copyText(value, label, true) }
+      ]
+    });
+  }
+
+  function addDetailSectionHeader(container, title) {
+    const div = document.createElement('div');
+    div.className = 'detail-section-label';
+    div.textContent = title;
+    container.appendChild(div);
+  }
+
   function openDetail(id) {
     if (!session.data) return;
     const entry = session.data.entries.find((e) => e.id === id);
     if (!entry) return;
     currentDetailId = id;
-    detailPasswordVisible = false;
+    revealedFields.clear();
     renderDetail();
     openSheet('detailModal');
   }
@@ -701,7 +765,7 @@
     $('detailAvatar').textContent = avatarInitials(entry.title);
     $('detailAvatar').style.background = avatarColor(entry.title);
     $('detailTitle').textContent = entry.title || 'Untitled';
-    $('detailSubtitle').textContent = entry.username || entry.website || entry.category;
+    $('detailSubtitle').textContent = entry.username || entry.website || entry.upiId || entry.category;
     $('detailCategory').textContent = entry.category || 'Logins';
     $('detailFavBtn').classList.toggle('active', Boolean(entry.favorite));
     $('detailUpdated').textContent = 'Updated ' + formatDate(entry.updatedAt || entry.createdAt);
@@ -710,27 +774,62 @@
     container.textContent = '';
 
     if (entry.username) {
-      addDetailField(container, entry.category === 'Wi-Fi' ? 'Network Name (SSID)' : 'Username / Email', entry.username, {
-        actions: [{ label: 'Copy', onClick: () => copyText(entry.username, 'Username', false) }]
+      const userLabel = entry.category === 'Wi-Fi'
+        ? 'Network Name (SSID)'
+        : (entry.category === 'Cards' ? 'Cardholder / Bank' : (entry.category === 'Banking' ? 'Customer ID / Username' : 'Username / Email'));
+      addDetailField(container, userLabel, entry.username, {
+        actions: [{ label: 'Copy', onClick: () => copyText(entry.username, userLabel, false) }]
       });
     }
 
     if (entry.password) {
-      addDetailField(container, entry.category === 'Cards' ? 'Card Number / PIN' : 'Password', entry.password, {
+      const pwLabel = entry.category === 'Cards' ? 'Card Number' : (entry.category === 'Wi-Fi' ? 'Wi-Fi Password' : 'Password');
+      addMaskedDetailField(container, 'password', pwLabel, entry.password, {
         mono: true,
-        masked: !detailPasswordVisible,
-        strength: entry.category !== 'Cards',
-        actions: [
-          {
-            label: detailPasswordVisible ? 'Hide' : 'Show',
-            onClick: () => {
-              detailPasswordVisible = !detailPasswordVisible;
-              renderDetail();
-            }
-          },
-          { label: 'Copy', onClick: () => copyText(entry.password, 'Password', true) }
-        ]
+        strength: entry.category !== 'Cards'
       });
+    }
+
+    // Cards section
+    if (entry.cardType || entry.cardExpiry || entry.cardCvv || entry.cardPin) {
+      addDetailSectionHeader(container, 'Card Details');
+      if (entry.cardType) {
+        addDetailField(container, 'Card Type', entry.cardType);
+      }
+      if (entry.cardExpiry) {
+        addDetailField(container, 'Expiry (MM/YY)', entry.cardExpiry, {
+          mono: true,
+          actions: [{ label: 'Copy', onClick: () => copyText(entry.cardExpiry, 'Expiry', false) }]
+        });
+      }
+      if (entry.cardCvv) {
+        addMaskedDetailField(container, 'cardCvv', 'CVV', entry.cardCvv, { mono: true });
+      }
+      if (entry.cardPin) {
+        addMaskedDetailField(container, 'cardPin', 'ATM / Card PIN', entry.cardPin, { mono: true });
+      }
+    }
+
+    // Banking & UPI section
+    if (entry.accountNumber || entry.ifscCode || entry.upiId || entry.txPin) {
+      addDetailSectionHeader(container, 'Banking & UPI');
+      if (entry.accountNumber) {
+        addMaskedDetailField(container, 'accountNumber', 'Account Number', entry.accountNumber, { mono: true });
+      }
+      if (entry.ifscCode) {
+        addDetailField(container, 'IFSC Code', entry.ifscCode, {
+          mono: true,
+          actions: [{ label: 'Copy', onClick: () => copyText(entry.ifscCode, 'IFSC Code', false) }]
+        });
+      }
+      if (entry.upiId) {
+        addDetailField(container, 'UPI ID', entry.upiId, {
+          actions: [{ label: 'Copy', onClick: () => copyText(entry.upiId, 'UPI ID', false) }]
+        });
+      }
+      if (entry.txPin) {
+        addMaskedDetailField(container, 'txPin', 'MPIN / Transaction PIN', entry.txPin, { mono: true });
+      }
     }
 
     if (entry.website) {
@@ -742,7 +841,61 @@
           onClick: () => window.open(href, '_blank', 'noopener,noreferrer')
         });
       }
-      addDetailField(container, 'Website / App', entry.website, { actions: actions });
+      addDetailField(container, entry.category === 'Wi-Fi' ? 'Router Address' : 'Website / App', entry.website, { actions: actions });
+    }
+
+    if (entry.recoveryContact) {
+      addDetailField(container, 'Registered Mobile / Recovery Email', entry.recoveryContact, {
+        actions: [{ label: 'Copy', onClick: () => copyText(entry.recoveryContact, 'Recovery info', false) }]
+      });
+    }
+
+    if (entry.recoveryCodes) {
+      addMaskedDetailField(container, 'recoveryCodes', '2FA / Backup Recovery Codes', entry.recoveryCodes, { mono: true });
+    }
+
+    if (entry.expiryDate) {
+      addDetailField(container, 'Renewal / Expiry Date', formatDate(entry.expiryDate + 'T00:00:00'));
+    }
+
+    if (entry.tags) {
+      const tags = entry.tags.split(',').map((t) => t.trim()).filter(Boolean);
+      if (tags.length > 0) {
+        const tagField = document.createElement('div');
+        tagField.className = 'detail-field';
+        const wrap = document.createElement('div');
+        wrap.className = 'detail-field-text';
+        const lbl = document.createElement('span');
+        lbl.className = 'detail-field-label';
+        lbl.textContent = 'Tags';
+        const row = document.createElement('div');
+        row.className = 'tag-row';
+        for (const tag of tags) {
+          const pill = document.createElement('span');
+          pill.className = 'tag-pill';
+          pill.textContent = tag;
+          row.appendChild(pill);
+        }
+        wrap.appendChild(lbl);
+        wrap.appendChild(row);
+        tagField.appendChild(wrap);
+        container.appendChild(tagField);
+      }
+    }
+
+    if (Array.isArray(entry.customFields) && entry.customFields.length > 0) {
+      addDetailSectionHeader(container, 'Custom Fields');
+      entry.customFields.forEach((cf, idx) => {
+        if (!cf || (!cf.label && !cf.value)) return;
+        const label = cf.label || 'Field ' + (idx + 1);
+        if (cf.secret && cf.value) {
+          addMaskedDetailField(container, 'cf-' + idx, label, cf.value, { mono: true });
+        } else {
+          addDetailField(container, label, cf.value || '—', cf.value ? {
+            actions: [{ label: 'Copy', onClick: () => copyText(cf.value, label, false) }]
+          } : {});
+        }
+      });
     }
 
     if (entry.notes) {
@@ -751,40 +904,139 @@
       });
     }
 
-    if (!entry.username && !entry.password && !entry.website && !entry.notes) {
+    if (container.children.length === 0) {
       addDetailField(container, 'Details', 'No extra details saved yet.');
     }
   }
 
   // ---------- EDITOR SHEET ----------
+  function addCustomFieldRow(fieldData) {
+    const list = $('customFieldsList');
+    if (list.children.length >= 20) {
+      showToast('Maximum 20 custom fields per entry');
+      return;
+    }
+    const data = fieldData || { label: '', value: '', secret: false };
+    const row = document.createElement('div');
+    row.className = 'custom-field-row';
+
+    const top = document.createElement('div');
+    top.className = 'custom-field-top';
+
+    const labelInput = document.createElement('input');
+    labelInput.type = 'text';
+    labelInput.className = 'cf-label';
+    labelInput.placeholder = 'Field name (e.g., Security Q)';
+    labelInput.maxLength = 60;
+    labelInput.value = data.label || '';
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'remove-cf-btn';
+    removeBtn.setAttribute('aria-label', 'Remove custom field');
+    removeBtn.textContent = '×';
+    removeBtn.addEventListener('click', () => row.remove());
+
+    top.appendChild(labelInput);
+    top.appendChild(removeBtn);
+
+    const valInput = document.createElement('input');
+    valInput.type = data.secret ? 'password' : 'text';
+    valInput.className = 'custom-field-val cf-value';
+    valInput.placeholder = 'Value';
+    valInput.maxLength = 500;
+    valInput.autocomplete = 'new-password';
+    valInput.value = data.value || '';
+
+    const controls = document.createElement('div');
+    controls.className = 'custom-field-controls';
+
+    const secretLabel = document.createElement('label');
+    secretLabel.className = 'secret-check';
+    const secretCheck = document.createElement('input');
+    secretCheck.type = 'checkbox';
+    secretCheck.className = 'cf-secret';
+    secretCheck.checked = Boolean(data.secret);
+    secretCheck.addEventListener('change', () => {
+      valInput.type = secretCheck.checked ? 'password' : 'text';
+    });
+    const secretText = document.createElement('span');
+    secretText.textContent = 'Hide / mask value';
+    secretLabel.appendChild(secretCheck);
+    secretLabel.appendChild(secretText);
+
+    controls.appendChild(secretLabel);
+    row.appendChild(top);
+    row.appendChild(valInput);
+    row.appendChild(controls);
+    list.appendChild(row);
+  }
+
+  function collectCustomFields() {
+    const rows = $('customFieldsList').querySelectorAll('.custom-field-row');
+    const result = [];
+    rows.forEach((row) => {
+      const label = row.querySelector('.cf-label').value.trim();
+      const value = row.querySelector('.cf-value').value.trim();
+      const secret = Boolean(row.querySelector('.cf-secret').checked);
+      if (label || value) {
+        result.push({ label: label || 'Field', value: value, secret: secret });
+      }
+    });
+    return result;
+  }
+
   function updateCategoryFieldLabels(cat) {
+    $('cardFieldsGroup').classList.toggle('hidden', cat !== 'Cards');
+    $('bankingFieldsGroup').classList.toggle('hidden', cat !== 'Banking');
+    $('entryStrengthWrap').classList.toggle('hidden', cat === 'Cards');
+    $('inlineGenBtn').classList.toggle('hidden', cat === 'Cards');
+    $('entryPassword').setAttribute('inputmode', cat === 'Cards' ? 'numeric' : 'text');
+
     if (cat === 'Wi-Fi') {
       $('entryUsernameLabel').textContent = 'Network Name (SSID)';
+      $('entryUsername').placeholder = 'Home-WiFi-5G';
       $('entryPasswordLabel').textContent = 'Wi-Fi Password';
+      $('entryPassword').placeholder = 'Wi-Fi password';
       $('entryWebsiteLabel').textContent = 'Router Address (Optional)';
+      $('entryWebsite').placeholder = '192.168.1.1';
     } else if (cat === 'Cards') {
       $('entryUsernameLabel').textContent = 'Cardholder / Bank';
-      $('entryPasswordLabel').textContent = 'Card Number / PIN';
-      $('entryWebsiteLabel').textContent = 'Expiry / CVV Hint';
+      $('entryUsername').placeholder = 'Cardholder name or bank';
+      $('entryPasswordLabel').textContent = 'Card Number';
+      $('entryPassword').placeholder = '4111 2222 3333 4444';
+      $('entryWebsiteLabel').textContent = 'Issuer Website (Optional)';
+      $('entryWebsite').placeholder = 'example.com';
     } else if (cat === 'Banking') {
       $('entryUsernameLabel').textContent = 'Customer ID / Username';
-      $('entryPasswordLabel').textContent = 'Password / MPIN';
+      $('entryUsername').placeholder = 'Customer ID or username';
+      $('entryPasswordLabel').textContent = 'Login Password';
+      $('entryPassword').placeholder = 'NetBanking password';
       $('entryWebsiteLabel').textContent = 'Bank Website';
+      $('entryWebsite').placeholder = 'netbanking.example.com';
     } else if (cat === 'Notes') {
       $('entryUsernameLabel').textContent = 'Subtitle (Optional)';
+      $('entryUsername').placeholder = 'Short label';
       $('entryPasswordLabel').textContent = 'Secret Code (Optional)';
+      $('entryPassword').placeholder = 'Optional secret value';
       $('entryWebsiteLabel').textContent = 'Reference (Optional)';
+      $('entryWebsite').placeholder = 'Optional link or ref';
     } else {
       $('entryUsernameLabel').textContent = 'Username / Email';
+      $('entryUsername').placeholder = 'name@example.com';
       $('entryPasswordLabel').textContent = 'Password';
+      $('entryPassword').placeholder = 'Password, PIN, or key';
       $('entryWebsiteLabel').textContent = 'Website / App';
+      $('entryWebsite').placeholder = 'example.com';
     }
   }
 
   function openEditor(entry, prefillPassword) {
     $('entryError').classList.add('hidden');
-    const pwInput = $('entryPassword');
-    pwInput.type = 'password';
+    ['entryPassword', 'entryCardCvv', 'entryCardPin', 'entryAccountNumber', 'entryTxPin'].forEach((id) => {
+      $(id).type = 'password';
+    });
+    $('customFieldsList').textContent = '';
 
     if (entry) {
       $('editorHeading').textContent = 'Edit Entry';
@@ -796,6 +1048,32 @@
       $('entryWebsite').value = entry.website || '';
       $('entryNotes').value = entry.notes || '';
       $('entryFavorite').checked = Boolean(entry.favorite);
+
+      // Card fields
+      $('entryCardType').value = entry.cardType || '';
+      $('entryCardExpiry').value = entry.cardExpiry || '';
+      $('entryCardCvv').value = entry.cardCvv || '';
+      $('entryCardPin').value = entry.cardPin || '';
+
+      // Banking / UPI fields
+      $('entryAccountNumber').value = entry.accountNumber || '';
+      $('entryIfsc').value = entry.ifscCode || '';
+      $('entryUpiId').value = entry.upiId || '';
+      $('entryTxPin').value = entry.txPin || '';
+
+      // More details
+      $('entryRecoveryContact').value = entry.recoveryContact || '';
+      $('entryRecoveryCodes').value = entry.recoveryCodes || '';
+      $('entryExpiryDate').value = entry.expiryDate || '';
+      $('entryTags').value = entry.tags || '';
+
+      const cfs = Array.isArray(entry.customFields) ? entry.customFields : [];
+      for (const cf of cfs) addCustomFieldRow(cf);
+
+      const hasMore = Boolean(
+        entry.recoveryContact || entry.recoveryCodes || entry.expiryDate || entry.tags || cfs.length > 0
+      );
+      $('moreDetailsSection').open = hasMore;
     } else {
       $('editorHeading').textContent = 'New Entry';
       $('entryId').value = '';
@@ -806,6 +1084,22 @@
       $('entryWebsite').value = '';
       $('entryNotes').value = '';
       $('entryFavorite').checked = false;
+
+      $('entryCardType').value = '';
+      $('entryCardExpiry').value = '';
+      $('entryCardCvv').value = '';
+      $('entryCardPin').value = '';
+
+      $('entryAccountNumber').value = '';
+      $('entryIfsc').value = '';
+      $('entryUpiId').value = '';
+      $('entryTxPin').value = '';
+
+      $('entryRecoveryContact').value = '';
+      $('entryRecoveryCodes').value = '';
+      $('entryExpiryDate').value = '';
+      $('entryTags').value = '';
+      $('moreDetailsSection').open = false;
     }
 
     updateCategoryFieldLabels($('entryCategory').value);
@@ -828,15 +1122,29 @@
     }
 
     const id = $('entryId').value;
+    const cat = $('entryCategory').value;
     const now = new Date().toISOString();
     const payload = {
       title: title,
-      category: $('entryCategory').value,
+      category: cat,
       username: $('entryUsername').value.trim(),
       password: $('entryPassword').value,
       website: $('entryWebsite').value.trim(),
       notes: $('entryNotes').value.trim(),
       favorite: $('entryFavorite').checked,
+      cardType: cat === 'Cards' ? $('entryCardType').value : '',
+      cardExpiry: cat === 'Cards' ? $('entryCardExpiry').value.trim() : '',
+      cardCvv: cat === 'Cards' ? $('entryCardCvv').value.trim() : '',
+      cardPin: cat === 'Cards' ? $('entryCardPin').value.trim() : '',
+      accountNumber: cat === 'Banking' ? $('entryAccountNumber').value.trim() : '',
+      ifscCode: cat === 'Banking' ? $('entryIfsc').value.trim().toUpperCase() : '',
+      upiId: cat === 'Banking' ? $('entryUpiId').value.trim() : '',
+      txPin: cat === 'Banking' ? $('entryTxPin').value.trim() : '',
+      recoveryContact: $('entryRecoveryContact').value.trim(),
+      recoveryCodes: $('entryRecoveryCodes').value.trim(),
+      expiryDate: $('entryExpiryDate').value,
+      tags: $('entryTags').value.trim(),
+      customFields: collectCustomFields(),
       updatedAt: now
     };
 
@@ -1059,9 +1367,10 @@
         if (loadVaultBlob()) {
           showConfirm(
             'Replace Local Vault?',
-            'Importing this encrypted backup will replace the vault currently stored on this device.',
+            'Importing this backup will overwrite your existing encrypted vault on this iPhone. Type REPLACE to confirm.',
             'Replace',
-            replaceVault
+            replaceVault,
+            'REPLACE'
           );
         } else {
           replaceVault();
@@ -1117,12 +1426,13 @@
   function requestWipeVault() {
     showConfirm(
       'Erase All Local Data?',
-      'This permanently deletes your encrypted vault from this iPhone. Without an exported backup, your passwords cannot be recovered.',
+      'This permanently deletes your encrypted vault from this iPhone. Without an exported backup, your passwords cannot be recovered. Type ERASE to confirm.',
       'Erase',
       () => {
         localStorage.removeItem(STORAGE_VAULT);
         lockVault('Local vault erased');
-      }
+      },
+      'ERASE'
     );
   }
 
@@ -1141,7 +1451,6 @@
     });
     $('setupRestoreBtn').addEventListener('click', triggerBackupImport);
     $('unlockRestoreBtn').addEventListener('click', triggerBackupImport);
-    $('unlockResetBtn').addEventListener('click', requestWipeVault);
 
     // Toggle password visibility buttons
     document.querySelectorAll('.toggle-pw-btn').forEach((btn) => {
@@ -1225,6 +1534,7 @@
       updateStrengthUI(pw, $('entryStrengthBars'), $('entryStrengthLabel'), 'Optional');
       showToast('Strong password generated');
     });
+    $('addCustomFieldBtn').addEventListener('click', () => addCustomFieldRow());
 
     // Generator controls
     document.querySelectorAll('.seg-btn').forEach((btn) => {
@@ -1296,8 +1606,15 @@
     });
 
     // Confirm modal
+    $('confirmInput').addEventListener('input', (e) => {
+      if (!confirmRequiredWord) return;
+      $('confirmOkBtn').disabled = e.target.value.trim().toUpperCase() !== confirmRequiredWord;
+    });
     $('confirmCancelBtn').addEventListener('click', closeConfirm);
     $('confirmOkBtn').addEventListener('click', () => {
+      if (confirmRequiredWord && $('confirmInput').value.trim().toUpperCase() !== confirmRequiredWord) {
+        return;
+      }
       const fn = pendingConfirmAction;
       closeConfirm();
       if (fn) fn();
