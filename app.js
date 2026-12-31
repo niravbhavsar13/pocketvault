@@ -1626,9 +1626,32 @@
     });
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
-    // Register offline service worker when supported
+    // Check for App Update (refreshes static app cache only; never touches localStorage vault)
+    const updateBtn = $('checkUpdateBtn');
+    if (updateBtn) {
+      updateBtn.addEventListener('click', async () => {
+        showToast('Checking for update…');
+        try {
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            for (const reg of regs) await reg.update();
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+          location.reload();
+        } catch (_e) {
+          location.reload();
+        }
+      });
+    }
+
+    // Register offline service worker when supported, bypassing HTTP cache for sw.js
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
     }
   }
 

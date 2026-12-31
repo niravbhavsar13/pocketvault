@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pocketvault-v2';
+const CACHE_NAME = 'pocketvault-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -38,6 +38,29 @@ self.addEventListener('fetch', (event) => {
   // Strictly same-origin only; never proxy external network traffic
   if (url.origin !== self.location.origin) return;
 
+  const isDocOrCode =
+    event.request.mode === 'navigate' ||
+    /\.(html|js|css|json)(\?|$)/i.test(url.pathname) ||
+    url.pathname.endsWith('/');
+
+  if (isDocOrCode) {
+    // Network-first for app shell files so updates show up immediately when online,
+    // falling back seamlessly to offline cache in Airplane Mode.
+    event.respondWith(
+      fetch(event.request, { cache: 'no-cache' })
+        .then((response) => {
+          if (response && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(event.request).then((c) => c || caches.match('./index.html')))
+    );
+    return;
+  }
+
+  // Cache-first for static icons/images
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
@@ -47,7 +70,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         }
         return response;
-      }).catch(() => caches.match('./index.html'));
+      });
     })
   );
 });
